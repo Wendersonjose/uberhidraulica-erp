@@ -79,7 +79,7 @@ public class RegistryLookupService {
                     incomplete = true;
                     continue;
                 }
-                return new AddressLookup(zipCode, clean(result.street()), clean(result.district()), clean(result.city()),
+                return new AddressLookup(zipCode, clip(clean(result.street()), 160), clip(clean(result.district()), 80), clip(clean(result.city()), 80),
                         clean(result.state()).toUpperCase(Locale.ROOT), ibge(result.ibgeCode()), blank(result.street()), provider.name());
             } catch (ProviderFailure failure) {
                 log.warn("Consulta de CEP falhou em {} ({}): {}", provider.name(), failure.reason(), failure.getMessage());
@@ -127,7 +127,7 @@ public class RegistryLookupService {
             }
         }
         String cnaeCode = digits(text(data, "cnae_fiscal"));
-        return new CompanyLookup(cnpj, text(data, "razao_social"), text(data, "nome_fantasia"), text(data, "descricao_situacao_cadastral"),
+        return new CompanyLookup(cnpj, clip(text(data, "razao_social"), 160), clip(text(data, "nome_fantasia"), 160), text(data, "descricao_situacao_cadastral"),
                 date(text(data, "data_inicio_atividade")), cnaeCode, text(data, "cnae_fiscal_descricao"), address,
                 phone(text(data, "ddd_telefone_1")), email(text(data, "email")), completed);
     }
@@ -142,7 +142,8 @@ public class RegistryLookupService {
         String state = text(data, "uf");
         if (state != null && !state.matches("[A-Za-z]{2}")) state = null;
         String number = text(data, "numero");
-        return new CompanyLookup.Address(zip, type, street, number, text(data, "complemento"), text(data, "bairro"), text(data, "municipio"),
+        return new CompanyLookup.Address(zip, type, clip(street, 160), clip(number, 20), clip(text(data, "complemento"), 80),
+                clip(text(data, "bairro"), 80), clip(text(data, "municipio"), 80),
                 state == null ? null : state.toUpperCase(Locale.ROOT), digits(text(data, "codigo_municipio")), ibge(text(data, "codigo_municipio_ibge")));
     }
 
@@ -175,6 +176,16 @@ public class RegistryLookupService {
         if (value == null) return null;
         String text = String.valueOf(value).trim();
         return text.isEmpty() ? null : text;
+    }
+
+    /**
+     * Cabe no limite do cadastro (logradouro 160, número 20, complemento/bairro/cidade 80, nome 160). A Receita às vezes
+     * devolve complementos longos; sem o corte o operador não conseguiria salvar o que foi preenchido.
+     */
+    static String clip(String value, int max) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        return trimmed.length() <= max ? trimmed : trimmed.substring(0, max).trim();
     }
 
     private static String clean(String value) { return value == null || value.isBlank() ? null : value.trim(); }

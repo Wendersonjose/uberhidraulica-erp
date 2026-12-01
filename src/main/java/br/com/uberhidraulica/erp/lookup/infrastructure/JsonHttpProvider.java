@@ -11,7 +11,8 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * GET de JSON em um provedor com endereço-base fixo em configuração. 400/404 = não encontrado; 429 = limite;
+ * GET de JSON em um provedor com endereço-base fixo em configuração, sem seguir redirecionamento (a chamada nunca sai
+ * para um host que não esteja configurado). 400/404 = não encontrado; 429 = limite;
  * timeout, falha de conexão, 5xx e corpo que não é JSON = indisponível.
  */
 class JsonHttpProvider {
@@ -20,7 +21,7 @@ class JsonHttpProvider {
 
     JsonHttpProvider(String name, String baseUrl, Duration connectTimeout, Duration readTimeout) {
         this.name = name;
-        HttpClient http = HttpClient.newBuilder().connectTimeout(connectTimeout).followRedirects(HttpClient.Redirect.NORMAL).build();
+        HttpClient http = HttpClient.newBuilder().connectTimeout(connectTimeout).followRedirects(HttpClient.Redirect.NEVER).build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(readTimeout);
         this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(factory)

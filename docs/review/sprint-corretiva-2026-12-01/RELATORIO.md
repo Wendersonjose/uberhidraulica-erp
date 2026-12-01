@@ -48,3 +48,39 @@ Deploy (só com autorização): merge do PR em `release/supabase-cloud` → Rend
 Rollback: reverter o merge e republicar. `V27_1` só **amplia** o que o `CHECK` aceita; o código anterior convive com ela. Se for preciso voltar o `CHECK`, primeiro confirmar que não há CNPJ alfanumérico gravado (`select count(*) from crm.customer where document ~ '[A-Z]'`) e então criar uma migration nova — nunca editar ou apagar a `V27_1`.
 
 **Atenção ao promover a `main`:** a `main` usa V28–V32. Em produção a `V27_1` roda antes delas, na ordem natural. Bancos de desenvolvimento que já aplicaram V28+ precisam de `spring.flyway.out-of-order=true` uma vez (ou banco novo). Esta correção precisa ser levada também para a `main`.
+
+## Segunda rodada (revisão do PR #41)
+
+### CI da primeira versão do PR
+566 testes no CI, 3 problemas, todos corrigidos:
+
+| Check | Causa raiz | Correção |
+|---|---|---|
+| `dependency-scan` | Alerta novo de severidade alta no `react-router` 7.18.3 (GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj, GHSA-mjj8-rxh9-q8f5), publicado depois do último CI verde; sem relação com o código do PR. | `react-router-dom` 7.18.3 → 7.18.7. `npm audit`: 0 vulnerabilidades. OSV do Maven: limpo. |
+| `test` — `Task0008…postgresRejectsDecisionsOutsideTheSubmissionRevision` | O novo `CHECK` de caracteres da decisão pública também validava o tamanho; o PostgreSQL avalia as restrições por nome, então `…_digits` disparava antes de `…_length`. | `V27_1` (ainda não aplicada em produção): o `CHECK` cuida só dos caracteres; o tamanho continua com `ck_quote_submission_document_length`. |
+| `test` — `MigrationUpgradeFromProductionIntegrationTest` (1 falha, 1 erro) | O teste lia versões com `max(version::int)` e só reconhecia `V<inteiro>__`; `27.1` quebra o cast. | Teste usa `MigrationVersion` do Flyway e a ordem de instalação. Mesmo defeito corrigido em `scripts/ops/rollback-v22-v25.sql` (`version::int` daria erro) e `rehearse-promotion.sh`. |
+
+### Flyway (verificado com o Flyway 12 do projeto em PostgreSQL 18 local)
+1. Banco na V27 (estado de produção) com dados → deploy aplica só a `27.1`, sem falha; checksums V1–V27 inalterados.
+2. Aplicativo anterior (só conhece V1–V27) valida e sobe sobre o banco na 27.1: `migrated=0`, sem erro.
+3. Promoção futura da `main` por cima: aplica V28–V32 na ordem `27.1,28,29,30,31,32`, sem `out-of-order`.
+4. Banco de desenvolvimento que já tem V28–V32: recusa a 27.1 sem `out-of-order` e aceita com ele.
+5. `rollback-v22-v25.sql` roda num banco na 27.1 e a reaplicação volta à 27.1.
+
+O histórico **real** de produção não foi lido. `flyway-producao-somente-leitura.sql` compara versão a versão com os checksums esperados (testado no banco simulado).
+
+### Cadastro
+- Troca de um CEP já preenchido substitui logradouro, bairro, cidade e UF, inclusive o endereço salvo de um cliente em edição, e **limpa** o que o novo CEP não informa (CEP geral de município). Número e complemento ficam. Digitar o CEP pela primeira vez continua sem sobrescrever o que o operador já escreveu.
+- Edição PF e PJ: nada é consultado ao abrir; mudar o documento ou o CEP dispara a consulta. Na edição de PJ, o CNPJ novo só completa campos vazios.
+- Textos da Receita são cortados nos limites do cadastro (complementos longos impediam salvar).
+- O cliente HTTP da consulta não segue redirecionamento (a chamada nunca sai para host não configurado); BrasilAPI e ViaCEP respondem 200 direto (conferido ao vivo).
+
+### Documentos e duplicidade (API real, banco local)
+`529.982.247-25`, `529982247-25`, ` 52998224725 ` e `529.982.24725` → 409 `CUSTOMER_DOCUMENT_ALREADY_EXISTS` contra o `52998224725` gravado. `529#982.247-25` → 400; DV errado → 400. A busca encontra com e sem máscara.
+Registros antigos formatados não existem: o `CHECK` do cliente exige só dígitos desde a V4 e o do fornecedor desde a V22; a seção 4 do SQL de produção confirma.
+
+### Finalização (API real, banco local)
+OS com peça em estoque, baixa na finalização, 6 cliques simultâneos na mesma sessão: 1×200 e 5×409. Por OS: 1 recebível (R$ 180,00) e 1 baixa de estoque (2 un; saldo 10 → 8). O bloqueio é `PESSIMISTIC_WRITE` na OS, mais os índices únicos `uq_stock_movement_work_order_item` e do recebível por OS.
+
+### Desktop e mobile
+375 px (`07`, `08`) e 1024 px (`09`): sem rolagem horizontal, uma única mensagem na OS, botão de regularizar visível, formulário PJ preenchido e troca de CEP correta.

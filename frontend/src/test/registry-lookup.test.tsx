@@ -222,3 +222,61 @@ test('fornecedor PJ: CNPJ preenche nome fantasia e endereço, nunca a inscriçã
   expect(screen.getByLabelText('UF')).toHaveValue('MG')
   expect(requestsTo(fetch, 'GET', '/api/lookups/cnpj/11222333000181')).toHaveLength(1)
 })
+
+// ------------------------------------------------------------------ troca de CEP e edição (itens 5 e 6 da revisão)
+
+test('trocar o CEP substitui o endereço da consulta anterior e limpa o que o novo CEP não informa', async () => {
+  mockApi({
+    'GET /api/lookups/cep/01001000': address('01001000', { street: 'Praça da Sé', district: 'Sé', city: 'São Paulo', state: 'SP' }),
+    'GET /api/lookups/cep/38420000': address('38420000', { street: null, district: null, city: 'Monte Alegre de Minas', state: 'MG', generic: true }),
+  })
+  renderAt('/clientes/novo/pf')
+  const cep = await screen.findByLabelText('CEP')
+  await paste(cep, '01001000')
+  await waitFor(() => expect(screen.getByLabelText('Logradouro')).toHaveValue('Praça da Sé'))
+  await userEvent.type(screen.getByLabelText('Número'), '10')
+  await paste(cep, '38420-000')
+  await waitFor(() => expect(screen.getByLabelText('Cidade')).toHaveValue('Monte Alegre de Minas'))
+  expect(screen.getByLabelText('Logradouro')).toHaveValue('')
+  expect(screen.getByLabelText('Bairro')).toHaveValue('')
+  expect(screen.getByLabelText('UF')).toHaveValue('MG')
+  expect(screen.getByLabelText('Número')).toHaveValue('10')
+})
+
+test('edição de PF: trocar o CEP substitui o endereço salvo e preserva número e complemento', async () => {
+  const existing = { id: 'c6', personType: 'PF', name: 'Cliente Antigo', document: '52998224725', phone: '34999990000', email: null,
+    address: { zipCode: '38400000', street: 'Rua Antiga', number: '77', complement: 'Casa 2', district: 'Bairro Antigo', city: 'Uberlândia', state: 'MG' },
+    status: 'ACTIVE', createdAt: '2026-09-17T10:00:00Z', updatedAt: '2026-09-17T10:00:00Z' }
+  const fetch = mockApi({ 'GET /api/customers/c6': existing,
+    'GET /api/lookups/cep/01001000': address('01001000', { street: 'Praça da Sé', district: 'Sé', city: 'São Paulo', state: 'SP' }),
+    'PUT /api/customers/c6': { ...existing }, 'GET /api/customers/c6/vehicles': [], 'GET /api/work-orders': [] })
+  renderAt('/clientes/c6/editar')
+  const cep = await screen.findByLabelText('CEP')
+  expect(fetch.mock.calls.some(([input]) => String(input).startsWith('/api/lookups/'))).toBe(false)
+  await paste(cep, '01001-000')
+  await waitFor(() => expect(screen.getByLabelText('Logradouro')).toHaveValue('Praça da Sé'))
+  expect(screen.getByLabelText('Bairro')).toHaveValue('Sé')
+  expect(screen.getByLabelText('Cidade')).toHaveValue('São Paulo')
+  expect(screen.getByLabelText('UF')).toHaveValue('SP')
+  expect(screen.getByLabelText('Número')).toHaveValue('77')
+  expect(screen.getByLabelText('Complemento')).toHaveValue('Casa 2')
+  await userEvent.click(screen.getByRole('button', { name: 'Salvar cliente' }))
+  await waitFor(() => expect(lastBody(fetch, 'PUT', '/api/customers/c6')?.address)
+    .toEqual({ zipCode: '01001000', street: 'Praça da Sé', number: '77', complement: 'Casa 2', district: 'Sé', city: 'São Paulo', state: 'SP' }))
+  expect(lastBody(fetch, 'PUT', '/api/customers/c6').document).toBe('52998224725')
+})
+
+test('edição de PJ: trocar o CNPJ consulta a Receita e só completa campos vazios do cadastro', async () => {
+  const existing = { id: 'c7', personType: 'PJ', name: 'Nome Já Curado Ltda', document: '67757350000178', phone: '3432220000', email: null,
+    address: null, status: 'ACTIVE', createdAt: '2026-09-17T10:00:00Z', updatedAt: '2026-09-17T10:00:00Z' }
+  const fetch = mockApi({ 'GET /api/customers/c7': existing, 'GET /api/lookups/cnpj/11222333000181': company })
+  renderAt('/clientes/c7/editar')
+  const cnpj = await screen.findByLabelText('CNPJ')
+  expect(cnpj).toHaveValue('67.757.350/0001-78')
+  await paste(cnpj, '11.222.333/0001-81')
+  await waitFor(() => expect(screen.getByLabelText('Cidade')).toHaveValue('UBERLANDIA'))
+  expect(screen.getByLabelText('Razão social *')).toHaveValue('Nome Já Curado Ltda')
+  expect(screen.getByLabelText('Telefone *')).toHaveValue('3432220000')
+  expect(screen.getByLabelText('E-mail')).toHaveValue('contato@sintetica.com.br')
+  expect(requestsTo(fetch, 'GET', '/api/lookups/cnpj/11222333000181')).toHaveLength(1)
+})

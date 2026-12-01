@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../../api/http'
 import { lookupsApi, type AddressLookup, type CompanyLookup } from '../../api/lookups'
 import { isValidCnpj, normalizeTaxId, zipCodeDigits } from '../../utils/taxId'
@@ -85,22 +85,33 @@ export function useCnpjLookup(document: string, enabled: boolean, onResult: (com
 }
 
 /**
- * Política de preenchimento: um campo só recebe o valor consultado se estiver vazio ou se ainda tiver o valor que a
- * própria consulta anterior colocou. O que o operador digitou nunca é sobrescrito.
+ * Política de preenchimento:
+ * - um campo recebe o valor consultado se estiver vazio ou se ainda tiver o valor que uma consulta anterior pôs;
+ * - um campo que a consulta anterior preencheu e a nova consulta não informa é limpo (não fica dado de outro CEP/CNPJ);
+ * - o que o operador digitou nunca é sobrescrito nem limpo;
+ * - `adopt` é chamado quando o operador troca um CEP que estava completo: o endereço atual (inclusive o que veio do cadastro, na edição)
+ *   passa a ser substituível pela nova consulta — número e complemento não entram, porque o CEP não os informa.
  */
 export function useAutofillGuard<K extends string>() {
   const filled = useRef<Partial<Record<K, string>>>({})
-  return useCallback((current: Record<K, string>, incoming: Partial<Record<K, string | null | undefined>>) => {
+  const fill = useCallback((current: Record<K, string>, incoming: Partial<Record<K, string | null | undefined>>) => {
     const patch: Partial<Record<K, string>> = {}
     for (const key of Object.keys(incoming) as K[]) {
-      const value = incoming[key]
-      if (!value) continue
+      const value = (incoming[key] ?? '').trim()
       const now = (current[key] ?? '').trim()
-      if (now === '' || now === filled.current[key]) {
-        patch[key] = value
-        filled.current[key] = value
-      }
+      const replaceable = now === '' || (filled.current[key] !== undefined && now === filled.current[key])
+      if (!replaceable || value === now) { if (value && value === now) filled.current[key] = value; continue }
+      patch[key] = value
+      if (value) filled.current[key] = value
+      else delete filled.current[key]
     }
     return patch
   }, [])
+  const adopt = useCallback((current: Record<K, string>, keys: K[]) => {
+    for (const key of keys) {
+      const now = (current[key] ?? '').trim()
+      if (now) filled.current[key] = now
+    }
+  }, [])
+  return useMemo(() => ({ fill, adopt }), [fill, adopt])
 }

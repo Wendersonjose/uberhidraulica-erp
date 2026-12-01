@@ -11,7 +11,7 @@ import { ConfirmAction, Pagination } from '../../components/controls'
 import { useCan } from '../finance/hooks'
 import { useDebouncedValue } from '../../utils/useDebouncedValue'
 import { formatBrl, formatDate, formatPhone, formatZipCode } from '../../utils/format'
-import { formatTaxId, isValidCnpj, maskZipCode } from '../../utils/taxId'
+import { formatTaxId, isValidCnpj, maskZipCode, zipCodeDigits } from '../../utils/taxId'
 import type { AddressLookup, CompanyLookup } from '../../api/lookups'
 import { CompanySummary, DocumentInput, LookupStatus, ZipCodeInput } from '../registry/RegistryInputs'
 import { useAutofillGuard, useCnpjLookup, useZipCodeLookup } from '../registry/useRegistryLookup'
@@ -106,7 +106,7 @@ function SupplierForm({ supplier }: { supplier?: Supplier }) {
   const apply = useCallback((incoming: Partial<Record<AutofillField, string | null>>) => {
     let patch: Partial<Record<AutofillField, string>> = {}
     setForm(current => {
-      patch = guard(current, incoming)
+      patch = guard.fill(current, incoming)
       return { ...current, ...patch }
     })
     return patch
@@ -158,7 +158,10 @@ function SupplierForm({ supplier }: { supplier?: Supplier }) {
       </div>
       <h2 style={{ marginTop: 28 }}>Endereço</h2>
       <div className="form-grid">
-        <div className="field"><label>CEP<ZipCodeInput value={form.zipCode} onValueChange={value => { setZipTouched(true); set({ zipCode: value }) }} /></label>
+        <div className="field"><label>CEP<ZipCodeInput value={form.zipCode} onValueChange={value => {
+            if (value !== form.zipCode && zipCodeDigits(form.zipCode).length === 8) guard.adopt(form, ['street', 'district', 'city', 'state'])
+            setZipTouched(true); set({ zipCode: value })
+          }} /></label>
           {errors.zipCode && <span role="alert" className="error-text">{errors.zipCode}</span>}
           <LookupStatus state={zip.state} onRetry={zip.retry} label="o CEP" /></div>
         <div className="field"><label>Logradouro<input className="input" value={form.street} onChange={e => set({ street: e.target.value })} /></label></div>

@@ -255,4 +255,14 @@ class RegistryLookupServiceTest {
         assertThat(RegistryLookupService.phone("(34) 3222-1111")).isEqualTo("3432221111");
         assertThat(RegistryLookupService.email("sem-arroba")).isNull();
     }
+
+    @Test
+    void longTextsFromTheFederalRevenueAreClippedToTheRegistrationLimits() {
+        var data = company();
+        data.put("complemento", "ANDAR " + "X".repeat(120));
+        data.put("numero", "1".repeat(30));
+        var address = service(cnpj(v -> Optional.of(data))).company("11222333000181").address();
+        assertThat(address.complement()).hasSize(80).startsWith("ANDAR ");
+        assertThat(address.number()).hasSize(20);
+    }
 }

@@ -12,7 +12,7 @@ import { QueryState } from '../../components/QueryState'
 import { ConfirmAction, Pagination } from '../../components/controls'
 import { useDebouncedValue } from '../../utils/useDebouncedValue'
 import { digits, formatDate, formatDocument, formatPhone, formatZipCode, vehicleLabel } from '../../utils/format'
-import { formatTaxId, hasInvalidTaxIdCharacters, isValidCnpj, isValidCpf, maskZipCode, normalizeTaxId } from '../../utils/taxId'
+import { formatTaxId, hasInvalidTaxIdCharacters, isValidCnpj, isValidCpf, maskZipCode, normalizeTaxId, zipCodeDigits } from '../../utils/taxId'
 import type { AddressLookup, CompanyLookup } from '../../api/lookups'
 import { CompanySummary, DocumentInput, LookupStatus, ZipCodeInput } from '../registry/RegistryInputs'
 import { useAutofillGuard, useCnpjLookup, useZipCodeLookup } from '../registry/useRegistryLookup'
@@ -134,6 +134,8 @@ export function CustomerEditPage() {
 }
 
 type AutofillField = 'name' | 'phone' | 'email' | 'zipCode' | 'street' | 'number' | 'complement' | 'district' | 'city' | 'state'
+/** Partes do endereço que o CEP determina; número e complemento são da empresa/pessoa e não entram. */
+const ADDRESS_FROM_ZIP: AutofillField[] = ['street', 'district', 'city', 'state']
 
 function CustomerForm({ customerId, defaults }: { customerId?: string; defaults: FormInput }) {
   const navigate = useNavigate()
@@ -148,7 +150,7 @@ function CustomerForm({ customerId, defaults }: { customerId?: string; defaults:
   const guard = useAutofillGuard<AutofillField>()
 
   const apply = useCallback((incoming: Partial<Record<AutofillField, string | null>>) => {
-    const patch = guard(getValues() as Record<AutofillField, string>, incoming)
+    const patch = guard.fill(getValues() as Record<AutofillField, string>, incoming)
     for (const [key, value] of Object.entries(patch) as [AutofillField, string][])
       setValue(key, value, { shouldDirty: true, shouldValidate: key === 'state' || key === 'zipCode' })
     return patch
@@ -207,7 +209,10 @@ function CustomerForm({ customerId, defaults }: { customerId?: string; defaults:
       <Field label="CEP" error={errors.zipCode?.message}>
         <Controller control={control} name="zipCode" render={({ field }) =>
           <ZipCodeInput aria-label="CEP" name={field.name} value={field.value ?? ''} onBlur={field.onBlur}
-                        onValueChange={value => { setZipTouched(true); field.onChange(value) }} />} />
+                        onValueChange={value => {
+                          if (value !== field.value && zipCodeDigits(field.value).length === 8) guard.adopt(getValues() as Record<AutofillField, string>, ADDRESS_FROM_ZIP)
+                          setZipTouched(true); field.onChange(value)
+                        }} />} />
         <LookupStatus state={zip.state} onRetry={zip.retry} label="o CEP" />
       </Field>
       <Field label="Logradouro"><input className="input" {...register('street')} /></Field>
