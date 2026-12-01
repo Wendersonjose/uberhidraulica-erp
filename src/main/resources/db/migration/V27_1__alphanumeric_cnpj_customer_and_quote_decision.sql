@@ -17,8 +17,9 @@ ALTER TABLE crm.customer ADD CONSTRAINT ck_crm_customer_document CHECK (
 -- Comprimentos (ck_quote_submission_document_length) não mudam; só o conjunto de caracteres. Decisão interna
 -- (V15) continua sem documento.
 ALTER TABLE workshop.quote_decision_submission DROP CONSTRAINT ck_quote_submission_document_digits;
+-- Só o conjunto de caracteres: o comprimento continua com ck_quote_submission_document_length (11 ou 14).
 ALTER TABLE workshop.quote_decision_submission ADD CONSTRAINT ck_quote_submission_document_digits CHECK (
     document_number IS NULL OR
-    (document_type = 'CPF' AND document_number ~ '^[0-9]{11}$') OR
-    (document_type = 'CNPJ' AND document_number ~ '^[0-9A-Z]{12}[0-9]{2}$')
+    (document_type = 'CPF' AND document_number ~ '^[0-9]+$') OR
+    (document_type = 'CNPJ' AND document_number ~ '^[0-9A-Z]*[0-9]{2}$')
 );

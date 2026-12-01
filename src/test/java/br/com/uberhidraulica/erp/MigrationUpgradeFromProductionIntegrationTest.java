@@ -1,6 +1,7 @@
 package br.com.uberhidraulica.erp;
 
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationVersion;
 import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -49,7 +50,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class MigrationUpgradeFromProductionIntegrationTest {
-    private static final Pattern VERSION = Pattern.compile("^V(\\d+)__.*\\.sql$");
+    /** Versões inteiras (V27) e decimais (V27_1 = 27.1, correção encaixada antes de versões já usadas na main). */
+    private static final Pattern VERSION = Pattern.compile("^V(\\d+(?:_\\d+)*)__.*\\.sql$");
+    private static final MigrationVersion V21 = MigrationVersion.fromVersion("21");
+    /** Versão aplicada mais recente; {@code version} é texto ("27.1"), então não se usa {@code max(version::int)}. */
+    private static final String CURRENT_VERSION =
+            "select version from erp_meta.flyway_schema_history where success and version is not null order by installed_rank desc limit 1";
     private static final Path MIGRATIONS = Path.of("src/main/resources/db/migration");
 
     @Container
@@ -155,7 +161,7 @@ class MigrationUpgradeFromProductionIntegrationTest {
                 .locations("classpath:db/migration").defaultSchema("erp_meta").createSchemas(true).target("21").load().migrate();
 
         assertThat(upToV21.success).isTrue();
-        assertThat(jdbc().queryForObject("select max(version::int) from erp_meta.flyway_schema_history where success", Integer.class)).isEqualTo(21);
+        assertThat(jdbc().queryForObject(CURRENT_VERSION, String.class)).isEqualTo("21");
         // Em produção o histórico fica em erp_meta, e não em public.
         assertThat(jdbc().queryForObject("select count(*) from information_schema.tables where table_schema = 'public' and table_name = 'flyway_schema_history'", Long.class)).isZero();
         assertThat(jdbc().queryForObject("select count(*) from information_schema.schemata where schema_name = 'purchasing'", Long.class)).isZero();
@@ -178,7 +184,7 @@ class MigrationUpgradeFromProductionIntegrationTest {
         assertThat(promoted.success).isTrue();
         assertThat(promoted.migrationsExecuted).as("só as migrations posteriores à V21 estavam pendentes")
                 .isEqualTo(pendingAfterV21());
-        assertThat(promoted.targetSchemaVersion).isEqualTo(String.valueOf(latestVersion()));
+        assertThat(promoted.targetSchemaVersion).isEqualTo(latestVersion().getVersion());
         // Uma linha por migration; o Flyway pode acrescentar uma linha sem versão quando ele mesmo cria o schema erp_meta.
         assertThat(jdbc().queryForObject("select count(*) from erp_meta.flyway_schema_history where success and version is not null", Long.class))
                 .isEqualTo(Long.valueOf(migrationFiles().size()));
@@ -229,7 +235,7 @@ class MigrationUpgradeFromProductionIntegrationTest {
         // antiga volta a falar com um banco já na V25. Duas coisas precisam valer.
         for (Path file : migrationFiles()) {
             Matcher matcher = VERSION.matcher(file.getFileName().toString());
-            if (matcher.matches() && Integer.parseInt(matcher.group(1)) <= 21) {
+            if (matcher.matches() && versionOf(file).compareTo(V21) <= 0) {
                 Files.copy(file, oldAppMigrations.resolve(file.getFileName()));
             }
         }
@@ -287,7 +293,7 @@ class MigrationUpgradeFromProductionIntegrationTest {
                 values (?, ?, 'ENTRY', 'IN', 1, 1.0000, 20, 'PURCHASE', ?, now())""", purchaseMovement, product, UUID.randomUUID());
         assertThatThrownBy(() -> jdbc().execute(rollback)).hasMessageContaining("Rollback recusado");
         assertThat(jdbc().queryForObject("select count(*) from information_schema.schemata where schema_name = 'purchasing'", Long.class)).isEqualTo(1L);
-        assertThat(jdbc().queryForObject("select max(version::int) from erp_meta.flyway_schema_history where success", Integer.class)).isEqualTo(latestVersion());
+        assertThat(jdbc().queryForObject(CURRENT_VERSION, String.class)).isEqualTo(latestVersion().getVersion());
         jdbc().update("delete from inventory.stock_movement where id = ?", purchaseMovement);
 
         // Sem uso real de Compras, o script devolve o banco ao formato da V21 sem tocar nos dados de negócio.
@@ -296,7 +302,7 @@ class MigrationUpgradeFromProductionIntegrationTest {
 
         assertThat(businessData()).as("dados de negócio intactos pelo rollback").isEqualTo(businessBefore);
         assertThat(relations()).as("mesmas tabelas, índices e views da V21").isEqualTo(relationsAtV21);
-        assertThat(jdbc().queryForObject("select max(version::int) from erp_meta.flyway_schema_history where success", Integer.class)).isEqualTo(21);
+        assertThat(jdbc().queryForObject(CURRENT_VERSION, String.class)).isEqualTo("21");
         assertThat(jdbc().queryForObject("select count(*) from iam.permission where code like 'PURCHASE\\_%'", Long.class)).isZero();
         assertThat(jdbc().queryForObject("select count(*) from iam.profile_permission", Long.class)).isEqualTo(permissionGrantsAtV21);
         assertThat(jdbc().queryForObject("select count(*) from information_schema.columns where table_schema = 'productcatalog' and table_name = 'product' and column_name in ('gtin', 'ncm')", Long.class)).isZero();
@@ -308,23 +314,24 @@ class MigrationUpgradeFromProductionIntegrationTest {
         MigrateResult again = flyway("classpath:db/migration").migrate();
         assertThat(again.success).isTrue();
         assertThat(again.migrationsExecuted).isEqualTo(pendingAfterV21());
-        assertThat(jdbc().queryForObject("select max(version::int) from erp_meta.flyway_schema_history where success", Integer.class)).isEqualTo(latestVersion());
+        assertThat(jdbc().queryForObject(CURRENT_VERSION, String.class)).isEqualTo(latestVersion().getVersion());
     }
 
     /** Maior versão entre os arquivos de migration do repositório. */
-    private static int latestVersion() {
-        return migrationFiles().stream().mapToInt(MigrationUpgradeFromProductionIntegrationTest::versionOf).max().orElseThrow();
+    private static MigrationVersion latestVersion() {
+        return migrationFiles().stream().map(MigrationUpgradeFromProductionIntegrationTest::versionOf)
+                .max(java.util.Comparator.naturalOrder()).orElseThrow();
     }
 
     /** Quantas migrations um banco na V21 ainda tem de aplicar. */
     private static int pendingAfterV21() {
-        return (int) migrationFiles().stream().filter(file -> versionOf(file) > 21).count();
+        return (int) migrationFiles().stream().filter(file -> versionOf(file).compareTo(V21) > 0).count();
     }
 
-    private static int versionOf(Path file) {
+    private static MigrationVersion versionOf(Path file) {
         Matcher matcher = VERSION.matcher(file.getFileName().toString());
         if (!matcher.matches()) throw new IllegalStateException("Arquivo de migration fora do padrão: " + file);
-        return Integer.parseInt(matcher.group(1));
+        return MigrationVersion.fromVersion(matcher.group(1).replace('_', '.'));
     }
 
     private static List<Path> migrationFiles() {

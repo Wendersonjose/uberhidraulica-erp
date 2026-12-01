@@ -70,6 +70,7 @@ DELETE FROM iam.profile_permission WHERE permission_id IN (SELECT id FROM iam.pe
 DELETE FROM iam.permission WHERE code LIKE 'PURCHASE\_%';
 
 -- O Flyway volta a considerar V22 em diante pendentes.
-DELETE FROM erp_meta.flyway_schema_history WHERE version IS NOT NULL AND version::int >= 22;
+-- split_part: versões decimais (27.1) também contam pela parte inteira; version::int falharia com '27.1'.
+DELETE FROM erp_meta.flyway_schema_history WHERE version IS NOT NULL AND split_part(version, '.', 1)::int >= 22;
 
 COMMIT;
