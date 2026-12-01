@@ -32,7 +32,7 @@ test('cadastro PF envia telefone, e-mail e endereço estruturado e valida docume
   await userEvent.type(screen.getByLabelText('CPF'), '123')
   await userEvent.type(screen.getByLabelText('Telefone *'), '(34) 99876-5432')
   await userEvent.click(screen.getByRole('button', { name: 'Salvar cliente' }))
-  expect(await screen.findByText('CPF deve ter 11 dígitos')).toBeInTheDocument()
+  expect(await screen.findByText('CPF inválido: confira os dígitos')).toBeInTheDocument()
   await userEvent.clear(screen.getByLabelText('CPF'))
   await userEvent.type(screen.getByLabelText('E-mail'), 'maria@example.com')
   await userEvent.type(screen.getByLabelText('CEP'), '38400-100')

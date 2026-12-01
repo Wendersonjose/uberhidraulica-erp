@@ -117,7 +117,7 @@ test('cadastro valida o CNPJ antes de enviar e envia os dados normalizados em br
 
   await waitFor(() => expect(requestsTo(fetch, 'POST', '/api/purchasing/suppliers')).toHaveLength(1))
   const body = lastBody(fetch, 'POST', '/api/purchasing/suppliers')
-  expect(body).toMatchObject({ personType: 'PJ', legalName: 'Distribuidora Alfa Ltda', document: '67.757.350/0001-78', tradeName: null, phone: null,
+  expect(body).toMatchObject({ personType: 'PJ', legalName: 'Distribuidora Alfa Ltda', document: '67757350000178', tradeName: null, phone: null,
     relatedParty: false, relatedPartyNote: null })
   expect(body.commercialTerms).toMatchObject({ usualDueDay: 10, creditLimit: 1500.5, paymentTerms: null })
   expect(body.address.zipCode).toBeNull()

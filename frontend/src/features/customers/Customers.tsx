@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useForm, useWatch } from 'react-hook-form'
+import { Controller, useForm, useWatch } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { customersApi, workOrdersApi } from '../../api/resources'
@@ -12,6 +12,10 @@ import { QueryState } from '../../components/QueryState'
 import { ConfirmAction, Pagination } from '../../components/controls'
 import { useDebouncedValue } from '../../utils/useDebouncedValue'
 import { digits, formatDate, formatDocument, formatPhone, formatZipCode, vehicleLabel } from '../../utils/format'
+import { formatTaxId, hasInvalidTaxIdCharacters, isValidCnpj, isValidCpf, maskZipCode, normalizeTaxId } from '../../utils/taxId'
+import type { AddressLookup, CompanyLookup } from '../../api/lookups'
+import { CompanySummary, DocumentInput, LookupStatus, ZipCodeInput } from '../registry/RegistryInputs'
+import { useAutofillGuard, useCnpjLookup, useZipCodeLookup } from '../registry/useRegistryLookup'
 
 const PAGE_SIZE = 20
 
@@ -77,10 +81,11 @@ const schema = z.object({
   street: optionalText, number: optionalText, complement: optionalText, district: optionalText, city: optionalText,
   state: z.string().trim().refine(value => value === '' || /^[A-Za-z]{2}$/.test(value), 'UF com duas letras'),
 }).superRefine((values, context) => {
-  const document = digits(values.document)
-  const expected = values.personType === 'PF' ? 11 : 14
-  if (document && document.length !== expected)
-    context.addIssue({ code: 'custom', path: ['document'], message: `${values.personType === 'PF' ? 'CPF' : 'CNPJ'} deve ter ${expected} dígitos` })
+  if (!values.document.trim()) return
+  const label = values.personType === 'PF' ? 'CPF' : 'CNPJ'
+  const message = hasInvalidTaxIdCharacters(values.document) ? `${label} contém caracteres inválidos`
+    : !(values.personType === 'PF' ? isValidCpf(values.document) : isValidCnpj(values.document)) ? `${label} inválido: confira os dígitos` : ''
+  if (message) context.addIssue({ code: 'custom', path: ['document'], message })
 })
 type FormInput = z.input<typeof schema>
 type Form = z.infer<typeof schema>
@@ -91,8 +96,8 @@ const emptyForm = (personType: 'PF' | 'PJ'): FormInput => ({
 })
 
 const toFormValues = (c: Customer): FormInput => ({
-  personType: c.personType, name: c.name, document: c.document ?? '', phone: c.phone ?? '', email: c.email ?? '',
-  zipCode: c.address?.zipCode ?? '', street: c.address?.street ?? '', number: c.address?.number ?? '',
+  personType: c.personType, name: c.name, document: c.document ? formatTaxId(c.document) : '', phone: c.phone ?? '', email: c.email ?? '',
+  zipCode: c.address?.zipCode ? maskZipCode(c.address.zipCode) : '', street: c.address?.street ?? '', number: c.address?.number ?? '',
   complement: c.address?.complement ?? '', district: c.address?.district ?? '', city: c.address?.city ?? '', state: c.address?.state ?? '',
 })
 
@@ -104,7 +109,7 @@ function toPayload(values: Form) {
     state: values.state ? values.state.toUpperCase() : null,
   }
   return {
-    personType: values.personType, name: values.name, document: digits(values.document) || null,
+    personType: values.personType, name: values.name, document: normalizeTaxId(values.document) || null,
     phone: digits(values.phone), email: values.email || null,
     address: Object.values(address).some(Boolean) ? address : null,
   }
@@ -128,13 +133,43 @@ export function CustomerEditPage() {
   </>
 }
 
+type AutofillField = 'name' | 'phone' | 'email' | 'zipCode' | 'street' | 'number' | 'complement' | 'district' | 'city' | 'state'
+
 function CustomerForm({ customerId, defaults }: { customerId?: string; defaults: FormInput }) {
   const navigate = useNavigate()
   const client = useQueryClient()
   const [apiError, setApiError] = useState('')
-  const { register, handleSubmit, control, formState: { errors, isSubmitting } } =
+  const [company, setCompany] = useState<CompanyLookup | null>(null)
+  const { register, handleSubmit, control, getValues, setValue, setFocus, formState: { errors, isSubmitting } } =
     useForm<FormInput, unknown, Form>({ resolver: zodResolver(schema), defaultValues: defaults })
   const personType = useWatch({ control, name: 'personType' })
+  const document = useWatch({ control, name: 'document' })
+  const zipCode = useWatch({ control, name: 'zipCode' })
+  const guard = useAutofillGuard<AutofillField>()
+
+  const apply = useCallback((incoming: Partial<Record<AutofillField, string | null>>) => {
+    const patch = guard(getValues() as Record<AutofillField, string>, incoming)
+    for (const [key, value] of Object.entries(patch) as [AutofillField, string][])
+      setValue(key, value, { shouldDirty: true, shouldValidate: key === 'state' || key === 'zipCode' })
+    return patch
+  }, [guard, getValues, setValue])
+
+  // Sem edição: um CNPJ já cadastrado não dispara consulta ao abrir a tela; só quando o operador muda o documento.
+  const [documentTouched, setDocumentTouched] = useState(!customerId)
+  const [zipTouched, setZipTouched] = useState(!customerId)
+  const zip = useZipCodeLookup(zipTouched ? zipCode : '', useCallback((address: AddressLookup) => {
+    const patch = apply({ zipCode: maskZipCode(address.zipCode), street: address.street, district: address.district, city: address.city, state: address.state })
+    if (patch.street !== undefined || patch.city !== undefined) setTimeout(() => setFocus(address.generic ? 'street' : 'number'), 0)
+  }, [apply, setFocus]))
+  const cnpj = useCnpjLookup(document, documentTouched && personType === 'PJ', useCallback((found: CompanyLookup) => {
+    setCompany(found)
+    const a = found.address
+    const zipValue = a.zipCode ? maskZipCode(a.zipCode) : null
+    if (zipValue) zip.skip(a.zipCode!)
+    apply({ name: found.legalName, phone: found.phone ? formatPhone(found.phone) : null, email: found.email, zipCode: zipValue,
+      street: a.street, number: a.number, complement: a.complement, district: a.district, city: a.city, state: a.state })
+  }, [apply, zip]))
+
   const mutation = useMutation({
     mutationFn: (values: Form) => customerId ? customersApi.update(customerId, toPayload(values)) : customersApi.create(toPayload(values)),
     onSuccess: async saved => {
@@ -153,16 +188,28 @@ function CustomerForm({ customerId, defaults }: { customerId?: string; defaults:
       {customerId && <Field label="Tipo de pessoa">
         <select className="select" {...register('personType')}><option value="PF">Pessoa física</option><option value="PJ">Pessoa jurídica</option></select>
       </Field>}
+      <Field label={personType === 'PF' ? 'CPF' : 'CNPJ'} error={errors.document?.message}>
+        <Controller control={control} name="document" render={({ field }) =>
+          <DocumentInput kind={personType === 'PF' ? 'CPF' : 'CNPJ'} aria-label={personType === 'PF' ? 'CPF' : 'CNPJ'} name={field.name}
+                         value={field.value ?? ''} onBlur={field.onBlur}
+                         onValueChange={value => { setDocumentTouched(true); setCompany(null); field.onChange(value) }} />} />
+        {personType === 'PJ' && <LookupStatus state={cnpj.state} onRetry={cnpj.retry} label="o CNPJ" />}
+        {personType === 'PJ' && documentTouched && isValidCnpj(document) && cnpj.state.status !== 'loading' &&
+          <button type="button" className="link-button" onClick={cnpj.retry}>Consultar CNPJ na Receita</button>}
+      </Field>
       <Field label={personType === 'PF' ? 'Nome completo *' : 'Razão social *'} error={errors.name?.message}>
         <input className="input" {...register('name')} />
       </Field>
-      <Field label={personType === 'PF' ? 'CPF' : 'CNPJ'} error={errors.document?.message}>
-        <input className="input" inputMode="numeric" {...register('document')} />
-      </Field>
+      {company && personType === 'PJ' && <CompanySummary company={company} />}
       <Field label="Telefone *" error={errors.phone?.message}><input className="input" inputMode="tel" {...register('phone')} /></Field>
       <Field label="E-mail" error={errors.email?.message}><input className="input" type="email" {...register('email')} /></Field>
       <h2 className="form-section">Endereço</h2>
-      <Field label="CEP" error={errors.zipCode?.message}><input className="input" inputMode="numeric" {...register('zipCode')} /></Field>
+      <Field label="CEP" error={errors.zipCode?.message}>
+        <Controller control={control} name="zipCode" render={({ field }) =>
+          <ZipCodeInput aria-label="CEP" name={field.name} value={field.value ?? ''} onBlur={field.onBlur}
+                        onValueChange={value => { setZipTouched(true); field.onChange(value) }} />} />
+        <LookupStatus state={zip.state} onRetry={zip.retry} label="o CEP" />
+      </Field>
       <Field label="Logradouro"><input className="input" {...register('street')} /></Field>
       <Field label="Número"><input className="input" {...register('number')} /></Field>
       <Field label="Complemento"><input className="input" {...register('complement')} /></Field>
@@ -172,7 +219,7 @@ function CustomerForm({ customerId, defaults }: { customerId?: string; defaults:
     </div>
     <div className="form-actions">
       <button type="button" className="btn secondary" onClick={() => navigate(customerId ? `/clientes/${customerId}` : '/clientes')}>Cancelar</button>
-      <button className="btn" disabled={isSubmitting || mutation.isPending}>Salvar cliente</button>
+      <button className="btn" disabled={isSubmitting || mutation.isPending}>{mutation.isPending ? 'Salvando…' : 'Salvar cliente'}</button>
     </div>
   </form>
 }
