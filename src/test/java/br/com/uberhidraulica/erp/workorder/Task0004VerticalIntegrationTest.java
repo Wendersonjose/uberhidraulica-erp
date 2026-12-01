@@ -43,20 +43,20 @@ class Task0004VerticalIntegrationTest {
     }
 
     @Test void createsPfAndPjNormalizesListsUpdatesAndKeepsGlobalUniqueness() throws Exception {
-        String pfId=createCustomer(pf("123.456.789-01"));
-        mvc.perform(get("/api/customers/{id}",pfId).with(user("operator"))).andExpect(status().isOk()).andExpect(jsonPath("$.document").value("12345678901")).andExpect(jsonPath("$.status").value("ACTIVE"));
-        String pjId=createCustomer("{\"personType\":\"PJ\",\"name\":\"Hidráulica Teste Ltda\",\"phone\":\"3432100000\",\"document\":\"12.345.678/0001-90\"}");
+        String pfId=createCustomer(pf("529.982.247-25"));
+        mvc.perform(get("/api/customers/{id}",pfId).with(user("operator"))).andExpect(status().isOk()).andExpect(jsonPath("$.document").value("52998224725")).andExpect(jsonPath("$.status").value("ACTIVE"));
+        String pjId=createCustomer("{\"personType\":\"PJ\",\"name\":\"Hidráulica Teste Ltda\",\"phone\":\"3432100000\",\"document\":\"11.222.333/0001-81\"}");
         mvc.perform(get("/api/customers").with(user("operator"))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
-        send(put("/api/customers/{id}",pfId),"{\"personType\":\"PF\",\"name\":\"Cliente Inativo\",\"document\":\"12345678901\",\"phone\":\"34999990000\"}").andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Cliente Inativo"));
+        send(put("/api/customers/{id}",pfId),"{\"personType\":\"PF\",\"name\":\"Cliente Inativo\",\"document\":\"52998224725\",\"phone\":\"34999990000\"}").andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Cliente Inativo"));
         send(post("/api/customers/{id}/inactivate",pfId),"").andExpect(status().isOk()).andExpect(jsonPath("$.status").value("INACTIVE"));
-        send(post("/api/customers"),pf("123-456-789-01")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CUSTOMER_DOCUMENT_ALREADY_EXISTS"));
+        send(post("/api/customers"),pf("529-982-247-25")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CUSTOMER_DOCUMENT_ALREADY_EXISTS"));
         send(post("/api/customers"),pf("123ABC45678901")).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_CUSTOMER"));
-        assertThat(jdbc.queryForObject("select count(*) from crm.customer where document='12345678901'",Long.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from crm.customer where document='52998224725'",Long.class)).isEqualTo(1);
         assertThat(pjId).isNotBlank();
     }
 
     @Test void vehicleRequiresExistingCustomerNormalizesAndLists() throws Exception {
-        String customerId=createCustomer(pf("11122233344"));
+        String customerId=createCustomer(pf("11122233396"));
         String vehicleId=createVehicle(customerId,"abc-1d23");
         mvc.perform(get("/api/vehicles/{id}",vehicleId).with(user("operator"))).andExpect(status().isOk()).andExpect(jsonPath("$.plate").value("ABC1D23"));
         mvc.perform(get("/api/customers/{id}/vehicles",customerId).with(user("operator"))).andExpect(status().isOk()).andExpect(jsonPath("$[0].customerId").value(customerId));
@@ -65,14 +65,14 @@ class Task0004VerticalIntegrationTest {
     }
 
     @Test void workOrderRequiresMileageAndRejectsVehicleFromAnotherCustomer() throws Exception {
-        String a=createCustomer(pf("11111111111"));String b=createCustomer(pf("22222222222"));String vehicle=createVehicle(a,"AAA1111");
+        String a=createCustomer(pf("39053344705"));String b=createCustomer(pf("01234567890"));String vehicle=createVehicle(a,"AAA1111");
         send(post("/api/work-orders"),"{\"customerId\":\""+a+"\",\"vehicleId\":\""+vehicle+"\"}").andExpect(status().isBadRequest());
         send(post("/api/work-orders"),order(b,vehicle,1000)).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("VEHICLE_CUSTOMER_MISMATCH"));
         assertThat(jdbc.queryForObject("select count(*) from workorder.work_order",Long.class)).isZero();
     }
 
     @Test void verticalCustomerVehicleServiceWorkOrderAndQueryUsesRealPostgres() throws Exception {
-        String customer=createCustomer("{\"personType\":\"PJ\",\"name\":\"Oficina Cliente Ltda\",\"phone\":\"3432100000\",\"document\":\"98765432000199\"}");
+        String customer=createCustomer("{\"personType\":\"PJ\",\"name\":\"Oficina Cliente Ltda\",\"phone\":\"3432100000\",\"document\":\"67757350000178\"}");
         String vehicle=createVehicle(customer,"QWE-4R56");String service=createService();
         MvcResult opened=send(post("/api/work-orders"),order(customer,vehicle,88000)).andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("ABERTA")).andExpect(jsonPath("$.number").isNumber()).andExpect(jsonPath("$.services.length()").value(0)).andReturn();
         String orderId=JsonPath.read(opened.getResponse().getContentAsString(),"$.id");

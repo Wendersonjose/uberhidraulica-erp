@@ -1,5 +1,7 @@
 package br.com.uberhidraulica.erp.quote.domain;
 
+import br.com.uberhidraulica.erp.shared.document.TaxIds;
+
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -44,20 +46,24 @@ public record DecisionSubmission(UUID id, UUID publicQuoteAccessId, UUID quoteRe
     public byte[] payloadDigest() { return payloadDigest.clone(); }
 
     /**
-     * Documento normalizado para somente dígitos.
+     * Documento sem máscara e em maiúsculas (BUG-004): CPF com 11 dígitos; CNPJ com 14 posições, as 12 primeiras
+     * alfanuméricas (IN RFB 2.229/2024) e as 2 últimas numéricas.
      *
-     * <p>Comprimento é conferido; dígito verificador **não**. A revisão de segurança aprovada é
+     * <p>Comprimento e formato são conferidos; dígito verificador **não**. A revisão de segurança aprovada é
      * explícita em não inventar política de rejeição aqui: recusar um documento válido para a
      * Receita por conta de uma regra não aprovada impediria uma aprovação legítima.</p>
      */
     private static String normalizedDocument(DocumentType type, String value) {
         if (value == null) throw invalid("Documento é obrigatório");
-        if (value.codePoints().anyMatch(Character::isLetter))
-            throw invalid("Documento deve conter somente dígitos e formatação");
-        String digits = value.replaceAll("[^0-9]", "");
-        if (digits.length() != type.digits())
-            throw invalid("Documento incompatível com o tipo informado");
-        return digits;
+        String normalized;
+        try {
+            normalized = TaxIds.normalize(value);
+        } catch (TaxIds.InvalidCharacterException invalidCharacter) {
+            throw invalid("Documento deve conter somente dígitos, letras do CNPJ e formatação");
+        }
+        boolean fits = normalized != null && (type == DocumentType.CPF ? normalized.matches("[0-9]{11}") : normalized.matches("[0-9A-Z]{12}[0-9]{2}"));
+        if (!fits) throw invalid("Documento incompatível com o tipo informado");
+        return normalized;
     }
 
     private static String required(String value, String label, int max) {

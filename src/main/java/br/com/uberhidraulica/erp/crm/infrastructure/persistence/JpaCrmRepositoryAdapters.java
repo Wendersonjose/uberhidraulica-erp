@@ -35,8 +35,12 @@ class JpaCustomerRepositoryAdapter implements CustomerRepositoryPort {
             where.append(" and (lower(c.name) like :name");
             params.addValue("name", "%"+escape(criteria.text().toLowerCase(Locale.ROOT))+"%");
             if (criteria.digits()!=null) {
-                where.append(" or c.document like :digits or c.phone like :digits");
+                where.append(" or c.phone like :digits");
                 params.addValue("digits", "%"+criteria.digits()+"%");
+            }
+            if (criteria.documentTerm()!=null) {
+                where.append(" or c.document like :document");
+                params.addValue("document", "%"+criteria.documentTerm()+"%");
             }
             if (criteria.plate()!=null) {
                 where.append(" or exists (select 1 from crm.vehicle v where v.customer_id = c.id and v.plate like :plate)");
