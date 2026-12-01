@@ -49,6 +49,39 @@ class QuoteBillingService implements QuoteBillingQuery {
     @Transactional(readOnly = true)
     public List<BillingCandidate> billingCandidates(UUID workOrderId) { return derive(workOrderId); }
 
+    @Override
+    @Transactional(readOnly = true)
+    public BillingReadiness billingReadiness(UUID workOrderId) {
+        List<Quote> all = quotes.findByWorkOrderId(workOrderId);
+        int approved = 0, pending = 0, rejected = 0, draft = 0, superseded = 0;
+        for (Quote quote : all) {
+            Map<UUID, DecisionType> decided = decisions.decisionsByQuote(quote.id());
+            for (QuoteItem item : quote.items()) {
+                Optional<QuoteItemRevision> current = item.revisions().stream()
+                        .filter(revision -> quote.presentedSomewhere(revision.id()))
+                        .max(Comparator.comparingInt(QuoteItemRevision::revisionSequence));
+                if (current.isEmpty()) { draft++; continue; }
+                DecisionType decision = decided.get(current.get().id());
+                if (decision == DecisionType.APPROVE) approved++;
+                else if (decision == DecisionType.REJECT) rejected++;
+                else pending++;
+                if (decision != DecisionType.APPROVE && item.revisions().stream()
+                        .anyMatch(revision -> !revision.id().equals(current.get().id()) && decided.get(revision.id()) == DecisionType.APPROVE))
+                    superseded++;
+            }
+        }
+        List<BillingCandidate> candidates = derive(workOrderId);
+        Readiness readiness;
+        if (candidates.size() == 1) readiness = Readiness.READY;
+        else if (candidates.size() > 1) readiness = Readiness.SELECTION_REQUIRED;
+        else if (all.isEmpty()) readiness = Readiness.NO_QUOTE;
+        else if (pending > 0) readiness = Readiness.AWAITING_DECISION;
+        else if (rejected > 0) readiness = Readiness.ALL_REJECTED;
+        else readiness = Readiness.NOT_PRESENTED;
+        return new BillingReadiness(readiness, all.size(), approved, pending, rejected, draft, superseded,
+                candidates.size() == 1 ? candidates.get(0).approvedTotal() : null);
+    }
+
     private List<BillingCandidate> derive(UUID workOrderId) {
         List<BillingCandidate> candidates = new ArrayList<>();
         for (Quote quote : quotes.findByWorkOrderId(workOrderId)) {

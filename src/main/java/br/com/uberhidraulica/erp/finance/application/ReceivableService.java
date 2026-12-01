@@ -77,7 +77,10 @@ public class ReceivableService {
         if (existing.isPresent()) return existing.get();
         var order = workOrders.workOrder(workOrderId)
                 .orElseThrow(() -> new FinanceException("WORK_ORDER_NOT_FOUND", "Ordem de Serviço não encontrada"));
-        QuoteBillingQuery.BillingCandidate source = selected(billing.billingBasisForFinalization(workOrderId, billingQuoteId));
+        QuoteBillingQuery.BillingBasis basis = billing.billingBasisForFinalization(workOrderId, billingQuoteId);
+        if (basis.outcome() == QuoteBillingQuery.Outcome.NO_BASIS)
+            throw new FinanceException("WORK_ORDER_WITHOUT_BILLING_BASIS", noBasisMessage(billing.billingReadiness(workOrderId)));
+        QuoteBillingQuery.BillingCandidate source = selected(basis);
         LocalDate issuedOn = LocalDate.ofInstant(finishedAt, Money.WORKSHOP_ZONE);
         List<Receivable.Line> lines = new ArrayList<>();
         int order0 = 1;
@@ -101,6 +104,26 @@ public class ReceivableService {
             case SELECTION_REQUIRED -> throw new FinanceException("BILLING_QUOTE_SELECTION_REQUIRED",
                     "A OS tem mais de um orçamento aprovado; escolha qual será cobrado");
         };
+    }
+
+    /**
+     * Orientação para regularizar (BUG-001): diz o que falta, sem aprovar nada. Garantia, cortesia ou retrabalho sem
+     * cobrança seguem a regra existente (DR-0015, interpretação 2): item aprovado com desconto integral gera recebível
+     * zero, que nasce quitado.
+     */
+    static String noBasisMessage(QuoteBillingQuery.BillingReadiness readiness) {
+        String message = switch (readiness.readiness()) {
+            case NO_QUOTE -> "A OS não tem orçamento. Monte o orçamento com as peças e os serviços, apresente ao cliente e registre a aprovação antes de finalizar.";
+            case NOT_PRESENTED -> "O orçamento da OS ainda não foi apresentado ao cliente. Apresente o orçamento e registre a aprovação antes de finalizar.";
+            case AWAITING_DECISION -> "O orçamento foi apresentado, mas a aprovação do cliente não foi registrada ("
+                    + readiness.pendingItems() + (readiness.pendingItems() == 1 ? " item aguardando" : " itens aguardando")
+                    + " decisão). Registre a decisão pelo link do cliente ou pela decisão interna antes de finalizar.";
+            case ALL_REJECTED -> "O cliente recusou todos os itens apresentados, então não há valor aprovado para cobrar. Apresente uma nova versão do orçamento ou cancele a OS.";
+            case READY, SELECTION_REQUIRED -> "A OS não tem orçamento com item aprovado; regularize a aprovação comercial antes de finalizar.";
+        };
+        if (readiness.supersededApprovals() > 0)
+            message += " Atenção: uma aprovação anterior deixou de valer porque uma versão nova do item foi apresentada depois.";
+        return message;
     }
 
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
