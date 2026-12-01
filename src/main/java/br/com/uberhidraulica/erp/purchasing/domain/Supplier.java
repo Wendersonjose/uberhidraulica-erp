@@ -1,6 +1,6 @@
 package br.com.uberhidraulica.erp.purchasing.domain;
 
-import br.com.uberhidraulica.erp.purchasing.domain.nfe.BrazilianTaxId;
+import br.com.uberhidraulica.erp.shared.document.TaxIds;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -81,10 +81,15 @@ public record Supplier(UUID id, PersonType personType, String legalName, String 
             if (personType == null) throw invalid("Tipo de pessoa é obrigatório");
             String name = text(legalName, personType == PersonType.PF ? "Nome" : "Razão social", 160);
             if (name == null) throw invalid((personType == PersonType.PF ? "Nome" : "Razão social") + " é obrigatório");
-            String doc = BrazilianTaxId.normalize(document);
-            if (doc != null && doc.isEmpty()) doc = null;
+            String doc;
+            try {
+                doc = TaxIds.normalize(document);
+            } catch (TaxIds.InvalidCharacterException invalidCharacter) {
+                throw new PurchasingException("SUPPLIER_DOCUMENT_INVALID",
+                        (personType == PersonType.PF ? "CPF" : "CNPJ") + " contém caracteres inválidos");
+            }
             if (doc != null) {
-                boolean ok = personType == PersonType.PF ? BrazilianTaxId.isValidCpf(doc) : BrazilianTaxId.isValidCnpj(doc);
+                boolean ok = personType == PersonType.PF ? TaxIds.isValidCpf(doc) : TaxIds.isValidCnpj(doc);
                 if (!ok) throw new PurchasingException("SUPPLIER_DOCUMENT_INVALID",
                         (personType == PersonType.PF ? "CPF" : "CNPJ") + " inválido para o tipo de pessoa informado");
             }

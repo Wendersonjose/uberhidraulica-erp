@@ -216,7 +216,7 @@ class Task0006ProductItemIntegrationTest {
 
     private String openWorkOrder() throws Exception {
         String customer = JsonPath.read(send(post("/api/customers"),
-                "{\"personType\":\"PF\",\"name\":\"Cliente Item\",\"phone\":\"34999990000\",\"document\":\"55566677788\"}")
+                "{\"personType\":\"PF\",\"name\":\"Cliente Item\",\"phone\":\"34999990000\",\"document\":\"55566677720\"}")
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString(), "$.id");
         String vehicle = JsonPath.read(send(post("/api/vehicles"),
                 "{\"customerId\":\"" + customer + "\",\"plate\":\"ITM1A23\",\"manufacturer\":\"Ford\","

@@ -9,5 +9,5 @@
  */
 @org.springframework.modulith.ApplicationModule(
         displayName = "Compras e Fornecedores",
-        allowedDependencies = {"iam", "productcatalog", "inventory", "finance", "workorder"})
+        allowedDependencies = {"iam", "productcatalog", "inventory", "finance", "workorder", "shared"})
 package br.com.uberhidraulica.erp.purchasing;

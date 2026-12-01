@@ -131,6 +131,8 @@ test('finalizar OS com mais de um orçamento aprovado pede a escolha e reenvia c
     'GET /api/vehicles/v1': { id: 'v1', manufacturer: 'Volvo', model: 'FH', plate: 'TRK1A11' },
     'GET /api/services': [], 'GET /api/products': [], 'GET /api/work-orders/o1/status-history': [],
     'GET /api/work-order-statuses': [{ status: execution, orderCount: 1 }],
+    'GET /api/work-orders/o1/quotes/billing-readiness': { readiness: 'SELECTION_REQUIRED', quotes: 2, approvedItems: 2, pendingItems: 0,
+      rejectedItems: 0, draftItems: 0, supersededApprovals: 0, approvedTotal: null },
     'GET /api/work-orders/o1/quotes': [{ id: 'qa', workOrderId: 'o1', createdAt: '2026-09-18T10:00:00Z', revisions: [], items: [] },
       { id: 'qb', workOrderId: 'o1', createdAt: '2026-09-19T10:00:00Z', revisions: [], items: [] }],
     'POST /api/work-orders/o1/finish': (init: RequestInit | undefined) => (String(init?.body).includes('billingQuoteId')

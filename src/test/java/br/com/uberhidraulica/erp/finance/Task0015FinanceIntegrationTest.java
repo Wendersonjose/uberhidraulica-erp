@@ -195,6 +195,62 @@ class Task0015FinanceIntegrationTest {
         assertThat(count("finance.receivable")).isZero();
     }
 
+    // ------------------------------------------------------------------ BUG-001: orientação e finalização idempotente
+
+    private ResultActions readiness(String order) throws Exception {
+        return api.read(owner, "/api/work-orders/" + order + "/quotes/billing-readiness").andExpect(status().isOk());
+    }
+
+    @Test
+    void readinessExplainsEveryMissingStepAndTheRefusalSaysTheSame() throws Exception {
+        jdbc.update("update workorder.status_automation set enabled = false where event = 'QUOTE_REJECTED'");
+        String order = openWorkOrder();
+        start(order);
+        readiness(order).andExpect(jsonPath("$.readiness").value("NO_QUOTE")).andExpect(jsonPath("$.canFinish").value(false));
+        finish(order, null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("WORK_ORDER_WITHOUT_BILLING_BASIS"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("não tem orçamento")));
+
+        String quote = openQuote(order);
+        revision(order, quote, item("Retífica", "2000.00")).andExpect(status().isCreated());
+        readiness(order).andExpect(jsonPath("$.readiness").value("NOT_PRESENTED")).andExpect(jsonPath("$.draftItems").value(1));
+        finish(order, null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("ainda não foi apresentado")));
+
+        String other = openWorkOrder();
+        String otherQuote = openQuote(other);
+        String presented = presentedRevision(other, otherQuote, item("Bomba", "800.00") + "," + item("Mangueira", "150.00"));
+        start(other);
+        readiness(other).andExpect(jsonPath("$.readiness").value("AWAITING_DECISION")).andExpect(jsonPath("$.pendingItems").value(2));
+        finish(other, null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("2 itens aguardando decisão")));
+
+        decide(other, otherQuote, presented, "Bomba", "REJECT");
+        decide(other, otherQuote, presented, "Mangueira", "REJECT");
+        readiness(other).andExpect(jsonPath("$.readiness").value("ALL_REJECTED"));
+        assertThat(count("finance.receivable")).isZero();
+        assertThat(orderStatus(order)).isEqualTo("EM_EXECUCAO");
+        assertThat(orderStatus(other)).isEqualTo("EM_EXECUCAO");
+    }
+
+    @Test
+    void partialApprovalIsReadyAndRepeatedFinalizationNeverDuplicatesTheReceivable() throws Exception {
+        String order = openWorkOrder();
+        String quote = openQuote(order);
+        String revision = presentedRevision(order, quote, item("Troca de retentor", "350.00") + "," + item("Pintura", "900.00"));
+        decide(order, quote, revision, "Troca de retentor", "APPROVE");
+        decide(order, quote, revision, "Pintura", "REJECT");
+        start(order);
+        readiness(order).andExpect(jsonPath("$.readiness").value("READY")).andExpect(jsonPath("$.approvedTotal").value(350.00))
+                .andExpect(jsonPath("$.canFinish").value(true));
+
+        finish(order, null).andExpect(status().isOk());
+        // Duplo clique / retry depois de finalizada: recusado pelo estado da OS, sem segundo recebível nem nova linha.
+        finish(order, null).andExpect(status().isConflict());
+        assertThat(count("finance.receivable")).isEqualTo(1);
+        assertThat(count("finance.receivable_line")).isEqualTo(1);
+        api.read(owner, "/api/finance/work-orders/" + order + "/receivable").andExpect(jsonPath("$.originalAmount").value(350.00));
+    }
+
     @Test
     void dueDateFollowsTheConfiguredDefaultAndCanBeChangedWithHistory() throws Exception {
         send(put("/api/finance/settings"), "{\"defaultReceivableDueDays\":10}").andExpect(status().isOk())

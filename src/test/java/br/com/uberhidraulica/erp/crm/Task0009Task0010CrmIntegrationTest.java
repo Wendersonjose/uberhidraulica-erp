@@ -113,11 +113,11 @@ class Task0009Task0010CrmIntegrationTest {
 
     @Test
     void documentStaysUniqueWhenPresentIncludingOnUpdate() throws Exception {
-        createCustomer(pf("Primeiro", "111.222.333-44", "34999990001")).andExpect(status().isCreated());
+        createCustomer(pf("Primeiro", "111.222.333-96", "34999990001")).andExpect(status().isCreated());
         String second = id(createCustomer(pf("Segundo", null, "34999990002")).andExpect(status().isCreated()));
-        createCustomer(pf("Duplicado", "11122233344", "34999990003")).andExpect(status().isConflict())
+        createCustomer(pf("Duplicado", "11122233396", "34999990003")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("CUSTOMER_DOCUMENT_ALREADY_EXISTS"));
-        send(put("/api/customers/{id}", second), pf("Segundo", "11122233344", "34999990002"))
+        send(put("/api/customers/{id}", second), pf("Segundo", "11122233396", "34999990002"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CUSTOMER_DOCUMENT_ALREADY_EXISTS"));
     }
 
@@ -126,10 +126,10 @@ class Task0009Task0010CrmIntegrationTest {
         String id = id(createCustomer(pf("Original", null, "34999990000")));
         send(post("/api/customers/{id}/inactivate", id), "").andExpect(status().isOk());
         send(put("/api/customers/{id}", id),
-                        "{\"personType\":\"PJ\",\"name\":\"Renomeada Ltda\",\"phone\":\"3432101010\",\"document\":\"12.345.678/0001-90\",\"status\":\"ACTIVE\"}")
+                        "{\"personType\":\"PJ\",\"name\":\"Renomeada Ltda\",\"phone\":\"3432101010\",\"document\":\"11.222.333/0001-81\",\"status\":\"ACTIVE\"}")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.personType").value("PJ"))
-                .andExpect(jsonPath("$.document").value("12345678000190"))
+                .andExpect(jsonPath("$.document").value("11222333000181"))
                 .andExpect(jsonPath("$.status").value("INACTIVE"));
         send(put("/api/customers/{id}", id), "{\"personType\":\"PJ\",\"name\":\"Sem telefone\"}")
                 .andExpect(status().isBadRequest());
@@ -283,6 +283,50 @@ class Task0009Task0010CrmIntegrationTest {
         String json = plateOrJson.startsWith("{") ? plateOrJson
                 : "{\"customerId\":\"" + customer + "\",\"plate\":\"" + plateOrJson + "\",\"manufacturer\":\"Ford\",\"model\":\"Cargo\",\"modelYear\":2022}";
         return send(post("/api/vehicles"), json);
+    }
+
+    // ---------------------------------------------------------------- BUG-004 — documento normalizado
+
+    @Test
+    void documentIsStoredNormalizedAcceptsAlphanumericCnpjAndIsFoundWithOrWithoutMask() throws Exception {
+        String pf = id(createCustomer(pf("Cliente Máscara", "529982247-25", "34999990005")).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.document").value("52998224725")));
+        String pj = id(createCustomer("{\"personType\":\"PJ\",\"name\":\"Alfa Numérica Ltda\",\"phone\":\"3432226666\",\"document\":\"00.000.000/e08g-12\"}")
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.document").value("00000000E08G12")));
+        assertThat(jdbc.queryForObject("select document from crm.customer where id = ?::uuid", String.class, pj)).isEqualTo("00000000E08G12");
+
+        search("q=529.982.247-25").andExpect(jsonPath("$.totalItems").value(1)).andExpect(jsonPath("$.items[0].id").value(pf));
+        search("q=52998224725").andExpect(jsonPath("$.totalItems").value(1)).andExpect(jsonPath("$.items[0].id").value(pf));
+        search("q=00.000.000/E08G-12").andExpect(jsonPath("$.totalItems").value(1)).andExpect(jsonPath("$.items[0].id").value(pj));
+        search("q=e08g12").andExpect(jsonPath("$.totalItems").value(1)).andExpect(jsonPath("$.items[0].id").value(pj));
+
+        // Mesma pessoa com outra máscara: conflito, nunca um segundo cadastro.
+        createCustomer(pf("Duplicado Máscara", "529.982.24725", "34999990006")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CUSTOMER_DOCUMENT_ALREADY_EXISTS"));
+        createCustomer("{\"personType\":\"PJ\",\"name\":\"Duplicada\",\"phone\":\"3432227777\",\"document\":\"00000000E08G12\"}")
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void invalidCheckDigitsAndUnexpectedCharactersAreRejected() throws Exception {
+        createCustomer(pf("Dígito", "529.982.247-26", "34999990007")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("CUSTOMER_DOCUMENT_INVALID"));
+        createCustomer("{\"personType\":\"PJ\",\"name\":\"Errada\",\"phone\":\"3432228888\",\"document\":\"11.222.333/0001-82\"}")
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("CUSTOMER_DOCUMENT_INVALID"));
+        createCustomer(pf("Caractere", "529#982.247-25", "34999990008")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_CUSTOMER"));
+        assertThat(jdbc.queryForObject("select count(*) from crm.customer", Long.class)).isZero();
+    }
+
+    /** Cadastro legado com documento sem dígito válido continua editável enquanto o documento não muda. */
+    @Test
+    void legacyCustomerWithInvalidDocumentCanStillBeEdited() throws Exception {
+        UUID legacy = UUID.randomUUID();
+        jdbc.update("insert into crm.customer(id,person_type,name,document,phone,status,created_at,updated_at) values (?, 'PF', 'Legado', '12345678901', '34999990009', 'ACTIVE', now(), now())", legacy);
+        send(put("/api/customers/{id}", legacy), pf("Legado Renomeado", "123.456.789-01", "34999990009")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("Legado Renomeado"));
+        send(put("/api/customers/{id}", legacy), pf("Legado", "12345678902", "34999990009")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("CUSTOMER_DOCUMENT_INVALID"));
     }
 
     private ResultActions transfer(String vehicle, String customer) throws Exception {

@@ -242,4 +242,21 @@ class FinanceDomainTest {
         assertThatThrownBy(() -> ReceivableService.selected(basis(QuoteBillingQuery.Outcome.NOT_ELIGIBLE, null)))
                 .extracting("code").isEqualTo("BILLING_QUOTE_NOT_ELIGIBLE");
     }
+
+    // ------------------------------------------------------------------ BUG-001: orientação ao operador
+
+    private static QuoteBillingQuery.BillingReadiness readiness(QuoteBillingQuery.Readiness value, int pending, int superseded) {
+        return new QuoteBillingQuery.BillingReadiness(value, 1, 0, pending, 0, 0, superseded, null);
+    }
+
+    @Test
+    void noBasisMessageTellsTheOperatorWhatIsMissing() {
+        assertThat(ReceivableService.noBasisMessage(readiness(QuoteBillingQuery.Readiness.NO_QUOTE, 0, 0))).contains("não tem orçamento");
+        assertThat(ReceivableService.noBasisMessage(readiness(QuoteBillingQuery.Readiness.NOT_PRESENTED, 0, 0))).contains("ainda não foi apresentado");
+        assertThat(ReceivableService.noBasisMessage(readiness(QuoteBillingQuery.Readiness.AWAITING_DECISION, 2, 0)))
+                .contains("2 itens aguardando decisão").contains("decisão interna");
+        assertThat(ReceivableService.noBasisMessage(readiness(QuoteBillingQuery.Readiness.AWAITING_DECISION, 1, 0))).contains("1 item aguardando");
+        assertThat(ReceivableService.noBasisMessage(readiness(QuoteBillingQuery.Readiness.ALL_REJECTED, 0, 0))).contains("recusou todos");
+        assertThat(ReceivableService.noBasisMessage(readiness(QuoteBillingQuery.Readiness.AWAITING_DECISION, 1, 1))).contains("aprovação anterior deixou de valer");
+    }
 }

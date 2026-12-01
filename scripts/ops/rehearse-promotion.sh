@@ -64,7 +64,8 @@ docker exec -i "$PG" pg_restore -U postgres -d rehearsal --no-owner --no-privile
 
 fs="${FLYWAY_SCHEMA:-$(psql_r -c "select case when to_regclass('erp_meta.flyway_schema_history') is not null then 'erp_meta' else 'public' end")}"
 printf '%s' "$fs" | grep -Eq '^[a-z_][a-z0-9_]*$' || die "FLYWAY_SCHEMA inválido: $fs"
-version_sql="select coalesce(max(version::int), 0) from ${fs}.flyway_schema_history where success and version ~ '^[0-9]+\$'"
+# Última versão aplicada pela ordem de instalação: aceita versões decimais (V27_1 = 27.1).
+version_sql="select coalesce((select version from ${fs}.flyway_schema_history where success and version is not null order by installed_rank desc limit 1), '0')"
 before="$(psql_r -c "$version_sql")"
 [ "$(psql_r -c "select count(*) from ${fs}.flyway_schema_history where not success")" = 0 ] \
     && ok "histórico do Flyway ($fs) na V$before, sem falhas" || { bad "a cópia já tem migration com falha"; exit 1; }

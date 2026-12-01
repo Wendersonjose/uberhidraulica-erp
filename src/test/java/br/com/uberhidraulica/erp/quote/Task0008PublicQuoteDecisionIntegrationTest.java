@@ -545,7 +545,7 @@ class Task0008PublicQuoteDecisionIntegrationTest {
     private Scenario presentedQuote(String document, String plate) throws Exception {
         String customer = JsonPath.read(mvc.perform(authorized(post("/api/customers"))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"personType\":\"PF\",\"name\":\"Cliente Publico\",\"phone\":\"34999990000\",\"document\":\"" + document + "\"}"))
+                        .content("{\"personType\":\"PF\",\"name\":\"Cliente Publico\",\"phone\":\"34999990000\",\"document\":\"" + br.com.uberhidraulica.erp.support.TestDocuments.cpf(document) + "\"}"))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString(), "$.id");
         String vehicle = JsonPath.read(mvc.perform(authorized(post("/api/vehicles"))
                         .contentType(MediaType.APPLICATION_JSON)

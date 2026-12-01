@@ -194,4 +194,91 @@ class QuoteBillingServiceTest {
         when(quotes.findByWorkOrderId(WORK_ORDER)).thenReturn(List.of(built));
         assertThat(service.billingBasisForFinalization(WORK_ORDER, null).outcome()).isEqualTo(QuoteBillingQuery.Outcome.NO_BASIS);
     }
+
+    // ------------------------------------------------------------------ BUG-001: diagnóstico para finalizar
+
+    private QuoteBillingQuery.BillingReadiness readiness(Quote... quoteList) {
+        when(quotes.findByWorkOrderId(WORK_ORDER)).thenReturn(List.of(quoteList));
+        return service.billingReadiness(WORK_ORDER);
+    }
+
+    @Test
+    void readinessWithoutQuoteSaysThereIsNoQuote() {
+        var result = readiness();
+        assertThat(result.readiness()).isEqualTo(QuoteBillingQuery.Readiness.NO_QUOTE);
+        assertThat(result.canFinish()).isFalse();
+    }
+
+    @Test
+    void readinessOfADraftOnlyQuoteSaysItWasNotPresented() {
+        Builder quote = new Builder();
+        var a = quote.item("A", "10.00", 1);
+        quote.draft(a);
+        var result = readiness(quote.build());
+        assertThat(result.readiness()).isEqualTo(QuoteBillingQuery.Readiness.NOT_PRESENTED);
+        assertThat(result.draftItems()).isEqualTo(1);
+    }
+
+    @Test
+    void readinessOfAPresentedQuoteWithoutDecisionIsAwaitingDecision() {
+        Builder quote = new Builder();
+        var a = quote.item("A", "10.00", 1);
+        var b = quote.item("B", "20.00", 1);
+        quote.present(a, b);
+        quote.decided.put(a.id(), DecisionType.REJECT);
+        var result = readiness(quote.build());
+        assertThat(result.readiness()).isEqualTo(QuoteBillingQuery.Readiness.AWAITING_DECISION);
+        assertThat(result.pendingItems()).isEqualTo(1);
+        assertThat(result.rejectedItems()).isEqualTo(1);
+    }
+
+    @Test
+    void readinessWhenEveryPresentedItemWasRejected() {
+        Builder quote = new Builder();
+        var a = quote.item("A", "10.00", 1);
+        quote.present(a);
+        quote.decided.put(a.id(), DecisionType.REJECT);
+        assertThat(readiness(quote.build()).readiness()).isEqualTo(QuoteBillingQuery.Readiness.ALL_REJECTED);
+    }
+
+    @Test
+    void readinessWithPartialApprovalIsReadyWithTheApprovedTotal() {
+        Builder quote = new Builder();
+        var a = quote.item("A", "10.00", 1);
+        var b = quote.item("B", "20.00", 1);
+        quote.present(a, b);
+        quote.decided.put(a.id(), DecisionType.APPROVE);
+        quote.decided.put(b.id(), DecisionType.REJECT);
+        var result = readiness(quote.build());
+        assertThat(result.readiness()).isEqualTo(QuoteBillingQuery.Readiness.READY);
+        assertThat(result.approvedTotal()).isEqualByComparingTo("10.00");
+        assertThat(result.canFinish()).isTrue();
+    }
+
+    @Test
+    void readinessReportsAnApprovalLostToANewerPresentedVersion() {
+        Builder quote = new Builder();
+        var first = quote.item("Bomba", "1000.00", 2);
+        quote.present(first);
+        quote.decided.put(first.id(), DecisionType.APPROVE);
+        quote.present(quote.versionOf(first, 2));
+        var result = readiness(quote.build());
+        assertThat(result.readiness()).isEqualTo(QuoteBillingQuery.Readiness.AWAITING_DECISION);
+        assertThat(result.supersededApprovals()).isEqualTo(1);
+    }
+
+    @Test
+    void readinessWithTwoApprovedQuotesRequiresAChoice() {
+        Builder one = new Builder();
+        var a = one.item("A", "10.00", 1);
+        one.present(a);
+        one.decided.put(a.id(), DecisionType.APPROVE);
+        Builder other = new Builder();
+        var b = other.item("B", "20.00", 1);
+        other.present(b);
+        other.decided.put(b.id(), DecisionType.APPROVE);
+        var result = readiness(one.build(), other.build());
+        assertThat(result.readiness()).isEqualTo(QuoteBillingQuery.Readiness.SELECTION_REQUIRED);
+        assertThat(result.approvedTotal()).isNull();
+    }
 }

@@ -22,11 +22,24 @@ import java.util.UUID;
 public class QuoteController {
     private final QuoteApplicationService application;
     private final br.com.uberhidraulica.erp.quote.application.PublicQuoteService publicQuotes;
+    private final br.com.uberhidraulica.erp.quote.QuoteBillingQuery billing;
 
     public QuoteController(QuoteApplicationService application,
-                           br.com.uberhidraulica.erp.quote.application.PublicQuoteService publicQuotes) {
+                           br.com.uberhidraulica.erp.quote.application.PublicQuoteService publicQuotes,
+                           br.com.uberhidraulica.erp.quote.QuoteBillingQuery billing) {
         this.application = application;
         this.publicQuotes = publicQuotes;
+        this.billing = billing;
+    }
+
+    /**
+     * Situação comercial para finalizar a OS (BUG-001): orienta a tela antes do clique em "Finalizar" e diz o que
+     * falta regularizar. Mesmo acesso da listagem de orçamentos; não expõe valores além do total aprovado.
+     */
+    @GetMapping("/billing-readiness")
+    br.com.uberhidraulica.erp.quote.QuoteBillingQuery.BillingReadiness billingReadiness(@PathVariable UUID workOrderId) {
+        application.listByWorkOrder(workOrderId);
+        return billing.billingReadiness(workOrderId);
     }
 
     @PostMapping

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -11,10 +11,14 @@ import { ConfirmAction, Pagination } from '../../components/controls'
 import { useCan } from '../finance/hooks'
 import { useDebouncedValue } from '../../utils/useDebouncedValue'
 import { formatBrl, formatDate, formatPhone, formatZipCode } from '../../utils/format'
-import { formatTaxId } from '../../utils/taxId'
+import { formatTaxId, isValidCnpj, maskZipCode, zipCodeDigits } from '../../utils/taxId'
+import type { AddressLookup, CompanyLookup } from '../../api/lookups'
+import { CompanySummary, DocumentInput, LookupStatus, ZipCodeInput } from '../registry/RegistryInputs'
+import { useAutofillGuard, useCnpjLookup, useZipCodeLookup } from '../registry/useRegistryLookup'
 import { EMAIL, STATES, blankToNull, emptyForm, fromSupplier, toInput, validateSupplierForm, type FormState } from './supplierForm'
 
 const PAGE_SIZE = 20
+type AutofillField = 'legalName' | 'tradeName' | 'phone' | 'email' | 'zipCode' | 'street' | 'number' | 'complement' | 'district' | 'city' | 'state'
 const PERSON_LABELS: Record<PersonType, string> = { PF: 'Pessoa física', PJ: 'Pessoa jurídica' }
 
 // ====================================================================== lista
@@ -94,6 +98,31 @@ function SupplierForm({ supplier }: { supplier?: Supplier }) {
     onError: e => setError(e instanceof Error ? e.message : 'Não foi possível salvar o fornecedor'),
   })
   const person = form.personType === 'PF'
+  const [company, setCompany] = useState<CompanyLookup | null>(null)
+  // Edição não consulta ao abrir: só depois que o operador muda o documento ou o CEP.
+  const [documentTouched, setDocumentTouched] = useState(!supplier)
+  const [zipTouched, setZipTouched] = useState(!supplier)
+  const guard = useAutofillGuard<AutofillField>()
+  const apply = useCallback((incoming: Partial<Record<AutofillField, string | null>>) => {
+    let patch: Partial<Record<AutofillField, string>> = {}
+    setForm(current => {
+      patch = guard.fill(current, incoming)
+      return { ...current, ...patch }
+    })
+    return patch
+  }, [guard])
+  const zip = useZipCodeLookup(zipTouched ? form.zipCode : '', useCallback((address: AddressLookup) => {
+    apply({ zipCode: maskZipCode(address.zipCode), street: address.street, district: address.district, city: address.city, state: address.state })
+  }, [apply]))
+  const cnpj = useCnpjLookup(form.document, documentTouched && !person, useCallback((found: CompanyLookup) => {
+    setCompany(found)
+    const a = found.address
+    if (a.zipCode) zip.skip(a.zipCode)
+    // Inscrição estadual não vem da Receita: nunca é preenchida aqui.
+    apply({ legalName: found.legalName, tradeName: found.tradeName, phone: found.phone ? formatPhone(found.phone) : null, email: found.email,
+      zipCode: a.zipCode ? maskZipCode(a.zipCode) : null, street: a.street, number: a.number, complement: a.complement,
+      district: a.district, city: a.city, state: a.state && STATES.includes(a.state) ? a.state : null })
+  }, [apply, zip]))
 
   return <>
     <PageHeader title={supplier ? 'Editar fornecedor' : 'Novo fornecedor'}
@@ -107,8 +136,12 @@ function SupplierForm({ supplier }: { supplier?: Supplier }) {
         <div className="field"><label>Tipo de pessoa *<select className="select" value={form.personType} onChange={e => set({ personType: e.target.value as PersonType })}>
           <option value="PJ">Pessoa jurídica</option><option value="PF">Pessoa física</option>
         </select></label></div>
-        <div className="field"><label>{person ? 'CPF' : 'CNPJ'}<input className="input" value={form.document} onChange={e => set({ document: e.target.value })} /></label>
-          {errors.document && <span role="alert" className="error-text">{errors.document}</span>}</div>
+        <div className="field"><label>{person ? 'CPF' : 'CNPJ'}<DocumentInput kind={person ? 'CPF' : 'CNPJ'} value={form.document}
+            onValueChange={value => { setDocumentTouched(true); setCompany(null); set({ document: value }) }} /></label>
+          {errors.document && <span role="alert" className="error-text">{errors.document}</span>}
+          {!person && <LookupStatus state={cnpj.state} onRetry={cnpj.retry} label="o CNPJ" />}
+          {!person && documentTouched && isValidCnpj(form.document) && cnpj.state.status !== 'loading' &&
+            <button type="button" className="link-button" onClick={cnpj.retry}>Consultar CNPJ na Receita</button>}</div>
         <div className="field"><label>{person ? 'Nome *' : 'Razão social *'}<input className="input" value={form.legalName} onChange={e => set({ legalName: e.target.value })} /></label>
           {form.legalName !== '' && errors.legalName && <span role="alert" className="error-text">{errors.legalName}</span>}</div>
         <div className="field"><label>Nome fantasia<input className="input" value={form.tradeName} onChange={e => set({ tradeName: e.target.value })} /></label></div>
@@ -119,13 +152,18 @@ function SupplierForm({ supplier }: { supplier?: Supplier }) {
         <div className="field full"><label><input type="checkbox" checked={form.relatedParty} onChange={e => set({ relatedParty: e.target.checked })} />{' '}
           Empresa relacionada à oficina</label>
           <span className="muted">Apenas informativo: continua sendo outra pessoa jurídica, com CNPJ próprio, compras e contas a pagar próprias.</span></div>
+        {company && !person && <CompanySummary company={company} />}
         {form.relatedParty && <div className="field full"><label>Observação sobre a relação<input className="input" value={form.relatedPartyNote}
                                                                                                    onChange={e => set({ relatedPartyNote: e.target.value })} /></label></div>}
       </div>
       <h2 style={{ marginTop: 28 }}>Endereço</h2>
       <div className="form-grid">
-        <div className="field"><label>CEP<input className="input" value={form.zipCode} onChange={e => set({ zipCode: e.target.value })} /></label>
-          {errors.zipCode && <span role="alert" className="error-text">{errors.zipCode}</span>}</div>
+        <div className="field"><label>CEP<ZipCodeInput value={form.zipCode} onValueChange={value => {
+            if (value !== form.zipCode && zipCodeDigits(form.zipCode).length === 8) guard.adopt(form, ['street', 'district', 'city', 'state'])
+            setZipTouched(true); set({ zipCode: value })
+          }} /></label>
+          {errors.zipCode && <span role="alert" className="error-text">{errors.zipCode}</span>}
+          <LookupStatus state={zip.state} onRetry={zip.retry} label="o CEP" /></div>
         <div className="field"><label>Logradouro<input className="input" value={form.street} onChange={e => set({ street: e.target.value })} /></label></div>
         <div className="field"><label>Número<input className="input" value={form.number} onChange={e => set({ number: e.target.value })} /></label></div>
         <div className="field"><label>Complemento<input className="input" value={form.complement} onChange={e => set({ complement: e.target.value })} /></label></div>
