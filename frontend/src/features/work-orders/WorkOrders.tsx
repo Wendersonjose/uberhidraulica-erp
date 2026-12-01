@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useForm, useWatch } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { customersApi, quotesApi, servicesApi, vehiclesApi, workflowApi, workOrdersApi } from '../../api/resources'
+import { customersApi, quotesApi, servicesApi, vehiclesApi, workflowApi, workOrdersApi, type BillingReadiness } from '../../api/resources'
 import { ApiError } from '../../api/http'
 import { FINANCE_BILL } from '../../api/finance'
 import { useAuth } from '../../auth/useAuth'
@@ -18,6 +18,7 @@ import { formatBrl, formatDate, formatMileage, vehicleLabel } from '../../utils/
 import { AddProductCard, WorkOrderProductsCard } from './WorkOrderProducts'
 import { WorkOrderPurchasesCard } from './WorkOrderPurchases'
 import { productsSubtotal } from './totals'
+import { canFinish, readinessMessage } from './billingReadiness'
 
 const stageTone = (stage: Stage): 'success' | 'warning' | 'info' =>
   stage === 'ENTREGUE' || stage === 'FINALIZADA' ? 'success' : stage === 'CANCELADA' || stage === 'REPROVADA' ? 'warning' : 'info'
@@ -248,67 +249,114 @@ export function WorkOrderDetailPage() {
   </>
 }
 
+/** Chave do diagnóstico comercial; fica sob `work-orders`, então toda invalidação da OS também o renova. */
+const readinessKey = (orderId: string) => ['work-orders', orderId, 'billing-readiness'] as const
+
 /** Ações do fluxo, oferecidas conforme a etapa atual; o backend continua sendo a autoridade das transições. */
 function WorkflowActions({ order }: { order: WorkOrder }) {
   const { session } = useAuth()
   const client = useQueryClient()
-  const [error, setError] = useState('')
+  // A mensagem pertence à situação em que nasceu: quando a OS muda (ex.: depois de regularizar), ela deixa de aparecer.
+  const situation = `${order.status}:${order.statusInfo?.id ?? ''}`
+  const [failure, setFailure] = useState({ situation: '', message: '' })
+  const error = failure.situation === situation ? failure.message : ''
+  const setError = (message: string) => setFailure({ situation, message })
+  const [busy, setBusy] = useState(false)
   const [statusId, setStatusId] = useState('')
   const [reason, setReason] = useState('')
+  const stage = order.status
   const statuses = useQuery({ queryKey: queryKeys.workflowStatuses, queryFn: workflowApi.statuses, enabled: OPERATIONAL_STAGES.includes(order.status) })
+  const readiness = useQuery({ queryKey: readinessKey(order.id), queryFn: () => quotesApi.billingReadiness(order.id), enabled: stage === 'EM_EXECUCAO' })
   const refresh = () => Promise.all([
     client.invalidateQueries({ queryKey: queryKeys.workOrders }), client.invalidateQueries({ queryKey: queryKeys.workflowStatuses }),
   ])
-  const run = async (action: () => Promise<unknown>) => {
-    setError('')
-    try { await action(); await refresh() } catch (e) { setError(e instanceof Error ? e.message : 'Não foi possível concluir a ação'); throw e }
+  /** Ações de um clique: um pedido por vez, e o erro aparece uma única vez, aqui. */
+  const runInline = async (action: () => Promise<unknown>) => {
+    if (busy) return
+    setError(''); setBusy(true)
+    try { await action(); await refresh() }
+    catch (e) { setError(e instanceof Error ? e.message : 'Não foi possível concluir a ação') }
+    finally { setBusy(false) }
   }
-  const stage = order.status
+  /** Ações com confirmação: quem mostra o erro é a própria caixa de confirmação; aqui ele só é repassado. */
+  const runConfirmed = async (action: () => Promise<unknown>) => {
+    setError('')
+    await action()
+    await refresh()
+  }
   // Finalizar gera o recebível: exige FINANCE_BILL no backend; aqui só se reflete a autorização.
   const canBill = Boolean(session?.permissions?.includes(FINANCE_BILL))
   if (stage === 'ENTREGUE' || stage === 'CANCELADA') return null
   const targets = statuses.data?.map(u => u.status).filter(s => s.active && OPERATIONAL_STAGES.includes(s.stage) && s.id !== order.statusInfo?.id) ?? []
+  const blocked = stage === 'EM_EXECUCAO' && readiness.data && !canFinish(readiness.data) ? readiness.data : null
 
-  return <section className="card" style={{ marginBottom: 16 }} aria-label="Fluxo da OS">
+  return <section className="card" style={{ marginBottom: 16 }} aria-label="Fluxo da OS" aria-busy={busy}>
     <h2>Fluxo</h2>
     {error && <div role="alert" className="notice error">{error}</div>}
+    {blocked && <BillingGuidance orderId={order.id} readiness={blocked} />}
     <div className="inline-form">
       {OPERATIONAL_STAGES.includes(stage) && <>
         <div className="field">
-          <label>Mover para<select className="select" value={statusId} onChange={e => setStatusId(e.target.value)}>
+          <label>Mover para<select className="select" value={statusId} disabled={busy} onChange={e => setStatusId(e.target.value)}>
             <option value="">Selecione</option>
             {targets.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select></label>
         </div>
-        <button type="button" className="btn secondary" disabled={!statusId}
-                onClick={() => run(() => workflowApi.move(order.id, statusId)).then(() => setStatusId(''), () => undefined)}>Mover</button>
+        <button type="button" className="btn secondary" disabled={!statusId || busy}
+                onClick={() => runInline(async () => { await workflowApi.move(order.id, statusId); setStatusId('') })}>Mover</button>
         {stage !== 'EM_EXECUCAO' && stage !== 'REPROVADA' &&
-          <button type="button" className="btn" onClick={() => run(() => workflowApi.startExecution(order.id)).catch(() => undefined)}>Iniciar execução</button>}
-        {stage === 'EM_EXECUCAO' && canBill && <FinishAction orderId={order.id} run={run} />}
+          <button type="button" className="btn" disabled={busy} onClick={() => runInline(() => workflowApi.startExecution(order.id))}>
+            {busy ? 'Processando…' : 'Iniciar execução'}</button>}
+        {stage === 'EM_EXECUCAO' && canBill && !blocked &&
+          <FinishAction orderId={order.id} disabled={busy} run={runConfirmed}
+                        onMissingBasis={() => client.invalidateQueries({ queryKey: readinessKey(order.id) })} />}
         {stage === 'EM_EXECUCAO' && !canBill && <span className="muted">Finalizar gera o faturamento e exige a permissão de faturamento.</span>}
         <ConfirmAction label="Cancelar OS" question="Cancelar a OS? Os dados são preservados, mas ela não volta ao fluxo."
-                       onConfirm={() => { if (reason.trim().length < 3) return Promise.reject(new Error('Informe o motivo do cancelamento')); return run(() => workflowApi.cancel(order.id, reason.trim())).then(() => setReason('')) }}>
+                       onConfirm={() => { if (reason.trim().length < 3) return Promise.reject(new Error('Informe o motivo do cancelamento')); return runConfirmed(() => workflowApi.cancel(order.id, reason.trim())).then(() => setReason('')) }}>
           <div className="field"><label>Motivo do cancelamento *<textarea className="textarea" value={reason} onChange={e => setReason(e.target.value)} /></label></div>
         </ConfirmAction>
       </>}
       {stage === 'FINALIZADA' &&
         <ConfirmAction label="Registrar entrega" tone="primary" question="Registrar a entrega do veículo ao cliente?"
-                       onConfirm={() => run(() => workflowApi.deliver(order.id))} />}
+                       onConfirm={() => runConfirmed(() => workflowApi.deliver(order.id))} />}
     </div>
   </section>
 }
 
 /**
+ * OS em execução sem base comercial (BUG-001/BUG-005): uma única orientação, no lugar do botão de finalizar, com o
+ * atalho para o orçamento onde a aprovação é apresentada e registrada.
+ */
+function BillingGuidance({ orderId, readiness }: { orderId: string; readiness: BillingReadiness }) {
+  return <div className="notice warning" role="alert" aria-label="Regularização comercial pendente">
+    <strong>Não é possível finalizar ainda.</strong> {readinessMessage(readiness)}
+    <p className="muted" style={{ marginTop: 8 }}>
+      Serviço sem cobrança (garantia, cortesia ou retrabalho)? Registre a aprovação com desconto integral: o recebível nasce zerado e quitado.
+    </p>
+    <div className="notice-actions">
+      <Link className="btn small" to={`/ordens-servico/${orderId}/orcamentos`}>
+        {readiness.readiness === 'NO_QUOTE' ? 'Montar orçamento' : 'Regularizar orçamento'}</Link>
+    </div>
+  </div>
+}
+
+/**
  * Finalização: gera o recebível pelo valor aprovado do orçamento de faturamento (DR-0015, F-02). Com mais de um
  * orçamento aprovado o backend exige a escolha; a lista vem da própria OS e o backend confere a elegibilidade.
+ * Se o backend recusar por falta de base (ex.: decisão desfeita entre a consulta e o clique), a caixa fecha e a
+ * orientação de regularização assume — a mensagem nunca aparece duas vezes.
  */
-function FinishAction({ orderId, run }: { orderId: string; run: (action: () => Promise<unknown>) => Promise<unknown> }) {
+function FinishAction({ orderId, run, disabled, onMissingBasis }: {
+  orderId: string; run: (action: () => Promise<unknown>) => Promise<unknown>; disabled: boolean; onMissingBasis: () => Promise<unknown>
+}) {
   const [needsChoice, setNeedsChoice] = useState(false)
   const [billingQuoteId, setBillingQuoteId] = useState('')
   const quotes = useQuery({ queryKey: ['work-orders', orderId, 'quotes'], queryFn: () => quotesApi.list(orderId), enabled: needsChoice })
+  if (disabled) return <button type="button" className="btn" disabled>Finalizar OS</button>
   return <ConfirmAction label="Finalizar OS" tone="primary"
     question="Finalizar a OS? Ela deixa de aceitar itens e o recebível nasce em aberto, pelo valor aprovado no orçamento."
-    onConfirm={() => run(() => workflowApi.finish(orderId, billingQuoteId || undefined)).catch(error => {
+    onConfirm={() => run(() => workflowApi.finish(orderId, billingQuoteId || undefined)).catch(async error => {
+      if (error instanceof ApiError && error.code === 'WORK_ORDER_WITHOUT_BILLING_BASIS') { await onMissingBasis(); return }
       if (error instanceof ApiError && error.code === 'BILLING_QUOTE_SELECTION_REQUIRED') setNeedsChoice(true)
       throw error
     })}>

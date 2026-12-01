@@ -14,8 +14,16 @@ export type QuoteItemInput = {
   description: string; quantity: number; unitPrice: number; discount?: number
 }
 const quotesBase = (workOrderId: string) => `/api/work-orders/${workOrderId}/quotes`
+/** BUG-001: situação comercial para finalizar a OS, pelo mesmo critério do faturamento (só leitura). */
+export type BillingReadiness = {
+  readiness: 'READY' | 'SELECTION_REQUIRED' | 'NO_QUOTE' | 'NOT_PRESENTED' | 'AWAITING_DECISION' | 'ALL_REJECTED'
+  quotes: number; approvedItems: number; pendingItems: number; rejectedItems: number; draftItems: number
+  supersededApprovals: number; approvedTotal: number | null; canFinish?: boolean
+}
+
 export const quotesApi = {
   list: (workOrderId: string) => api<Quote[]>(quotesBase(workOrderId)),
+  billingReadiness: (workOrderId: string) => api<BillingReadiness>(`${quotesBase(workOrderId)}/billing-readiness`),
   get: (workOrderId: string, quoteId: string) => api<Quote>(`${quotesBase(workOrderId)}/${quoteId}`),
   open: (workOrderId: string) => post<Quote>(quotesBase(workOrderId), {}),
   createRevision: (workOrderId: string, quoteId: string, items: QuoteItemInput[]) =>
